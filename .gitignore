@@ -1,0 +1,10 @@
+# Excel files
+*.xlsx
+
+# Metadata/Agent folders
+.gemini/
+.specify/
+
+# System files
+Thumbs.db
+Desktop.ini

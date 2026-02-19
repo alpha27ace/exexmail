@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>Excel 데이터 추출기</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <style>
+        body {
+            font-family: 'Malgun Gothic', sans-serif;
+            margin: 20px;
+            background-color: #f4f4f9;
+        }
+        h1, h2 {
+            color: #333;
+        }
+        #results-wrapper h2 {
+            font-size: 1.0em; /* 기본 h2 크기보다 작게 조정 */
+        }
+        #drop-zone {
+            border: 2px dashed #ccc;
+            border-radius: 10px;
+            padding: 50px;
+            text-align: center;
+            color: #aaa;
+            margin-bottom: 20px;
+            background-color: #fff;
+        }
+        #drop-zone.drag-over {
+            border-color: #333;
+            color: #333;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 20px;
+            background-color: #fff;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        th, td {
+            border: 1px solid #ddd;
+            padding: 8px;
+            text-align: left;
+            font-size: 12px;
+        }
+        th {
+            background-color: #f2f2f2;
+            font-weight: bold;
+        }
+        .output-container:not(:first-child) {
+            margin-top: 20px;
+        }
+        #results-wrapper {
+            margin-top: 30px;
+            padding: 20px;
+            border: 1px solid #b0b0b0;
+            border-radius: 10px;
+            background-color: #ffffff;
+            display: none; /* Initially hidden */
+        }
+        .controls {
+            margin-bottom: 20px;
+            padding: 10px;
+            background-color: #fff;
+            border-radius: 5px;
+            border: 1px solid #ddd;
+            display: flex;
+            align-items: center;
+        }
+        .controls label {
+            margin-right: 5px;
+        }
+        .controls select, .controls input[type="number"] {
+            margin-right: 20px;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>Excel 데이터 이메일 본문용 추출기</h1>
+    <p>엑셀 파일을 아래 영역으로 드래그 앤 드롭하세요.</p>
+
+    <div id="drop-zone">XLSX 파일을 이곳에 드롭하세요</div>
+
+    <div class="controls">
+        <label for="takt-precision">택타임 소수점:</label>
+        <select id="takt-precision">
+            <option value="1" selected>0.1</option>
+            <option value="2">0.01</option>
+            <option value="3">0.001</option>
+        </select>
+
+        <label for="moment-load-check">모멘트하중 체크:</label>
+        <input type="checkbox" id="moment-load-check">
+    </div>
+
+    <div class="controls">
+        <label for="load-table-width">부하조건 표 폭:</label>
+        <input type="number" id="load-table-width" value="1000" step="10">
+        <label for="drive-table-width">구동조건 표 폭:</label>
+        <input type="number" id="drive-table-width" value="500" step="10">
+        <label for="motor-table-width">모터선정 표 폭:</label>
+        <input type="number" id="motor-table-width" value="750" step="10">
+    </div>
+
+    <div id="results-wrapper">
+        <div id="output-load" class="output-container">
+            <h2>1. 부하조건</h2>
+        </div>
+        <div id="output-drive" class="output-container">
+            <h2>2. 구동조건</h2>
+        </div>
+        <div id="output-results" class="output-container">
+            <h2>3. 모터선정</h2>
+        </div>
+    </div>
+
+    <script>
+        const dropZone = document.getElementById('drop-zone');
+        const resultsWrapper = document.getElementById('results-wrapper');
+        const taktPrecisionSelect = document.getElementById('takt-precision');
+        const momentLoadCheck = document.getElementById('moment-load-check');
+        const loadTableWidthInput = document.getElementById('load-table-width');
+        const driveTableWidthInput = document.getElementById('drive-table-width');
+        const motorTableWidthInput = document.getElementById('motor-table-width');
+
+        let currentWorksheets = [];
+        let fileNames = [];
+
+        // 드래그 이벤트 처리
+        dropZone.addEventListener('dragover', (event) => {
+            event.stopPropagation();
+            event.preventDefault();
+            dropZone.classList.add('drag-over');
+        });
+
+        dropZone.addEventListener('dragleave', (event) => {
+            event.stopPropagation();
+            event.preventDefault();
+            dropZone.classList.remove('drag-over');
+        });
+
+        dropZone.addEventListener('drop', (event) => {
+            event.stopPropagation();
+            event.preventDefault();
+            dropZone.classList.remove('drag-over');
+
+            const files = event.dataTransfer.files;
+            if (files.length > 0) {
+                const validFiles = Array.from(files).filter(file => file.name.endsWith('.xlsx'));
+                if (validFiles.length === 0) {
+                    alert('xlsx 파일만 업로드할 수 있습니다.');
+                    return;
+                }
+                processFiles(validFiles);
+            }
+        });
+
+        taktPrecisionSelect.addEventListener('change', renderTables);
+        momentLoadCheck.addEventListener('change', renderTables);
+        loadTableWidthInput.addEventListener('input', updateTableWidths);
+        driveTableWidthInput.addEventListener('input', updateTableWidths);
+        motorTableWidthInput.addEventListener('input', updateTableWidths);
+
+        function processFiles(files) {
+            currentWorksheets = [];
+            fileNames = [];
+            let filesToProcess = files.length;
+
+            files.forEach(file => {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    try {
+                        const data = new Uint8Array(e.target.result);
+                        const workbook = XLSX.read(data, { type: 'array' });
+                        currentWorksheets.push(workbook.Sheets[workbook.SheetNames[0]]);
+                        fileNames.push(file.name);
+                        filesToProcess--;
+                        if (filesToProcess === 0) {
+                            resultsWrapper.style.display = 'block'; // Show results area
+                            renderTables();
+                        }
+                    } catch (error) {
+                        console.error("파일 처리 중 오류 발생:", error);
+                        alert(`'${file.name}' 파일을 처리하는 동안 오류가 발생했습니다. 파일 형식이 올바른지 확인해주세요.`);
+                        resultsWrapper.style.display = 'none';
+                    }
+                };
+                reader.readAsArrayBuffer(file);
+            });
+        }
+
+        function updateTableWidths() {
+            const outputLoadTable = document.querySelector('#output-load table');
+            if (outputLoadTable) outputLoadTable.style.width = `${loadTableWidthInput.value}px`;
+
+            const outputDriveTable = document.querySelector('#output-drive table');
+            if (outputDriveTable) outputDriveTable.style.width = `${driveTableWidthInput.value}px`;
+
+            const outputResultsTable = document.querySelector('#output-results table');
+            if (outputResultsTable) outputResultsTable.style.width = `${motorTableWidthInput.value}px`;
+        }
+
+        function renderTables() {
+            if (currentWorksheets.length === 0) return;
+
+            const outputLoad = document.getElementById('output-load');
+            const outputDrive = document.getElementById('output-drive');
+            const outputResults = document.getElementById('output-results');
+            
+            const firstWorksheet = currentWorksheets[0];
+
+            // 1. 부하조건 데이터 처리 (첫 번째 파일 기준)
+            const fullLoadData = extractDataFromRange(firstWorksheet, 'A21:AK28');
+            const filteredRows = fullLoadData.filter(row => row[1] && row[1].toString().trim() !== '');
+            const columnsToKeep = [0, 1, 5, 9, 11, 13, 15, 17, 25, 34]; // A,B,F,J,L,N,P,R,Z,AI
+            let loadData = filteredRows.map(row => columnsToKeep.map(index => row[index] || ''));
+
+            const loadDataHeaders = loadData.length > 0 ? loadData[0] : [];
+            let loadDataRows = loadData.length > 1 ? loadData.slice(1) : [];
+
+            if (loadDataHeaders.length > 0) {
+                loadDataHeaders[3] = "가로(직경)(mm)";
+                loadDataHeaders[4] = "세로(mm)";
+                loadDataHeaders[5] = "높이(mm)";
+                loadDataHeaders[6] = "무게중심(mm)";
+                loadDataHeaders[7] = "수량(ea)";
+                loadDataHeaders[8] = "부하질량(kg)";
+                loadDataHeaders[9] = "부하 이너셔(Kgm^2)";
+            }
+
+            if (loadDataRows.length > 0) {
+                loadDataRows.forEach(row => {
+                    const val = row[2];
+                    if (val === 1 || val === '1') row[2] = '사각';
+                    else if (val === 2 || val === '2') row[2] = '원';
+                    else if (val === 3 || val === '3') row[2] = '중공원';
+                });
+
+                loadDataRows.forEach(row => {
+                    let val7 = row[6];
+                    if (val7 && typeof val7 === 'string') val7 = val7.replace(/,/g, '');
+                    if (val7 && !isNaN(parseFloat(val7))) row[6] = parseFloat(val7).toFixed(1);
+
+                    let val9 = row[8];
+                    if (val9 && typeof val9 === 'string') val9 = val9.replace(/,/g, '');
+                    if (val9 && !isNaN(parseFloat(val9))) row[8] = parseFloat(val9).toFixed(1);
+
+                    let val10 = row[9];
+                    if (val10 && typeof val10 === 'string') val10 = val10.replace(/,/g, '');
+                    if (val10 && !isNaN(parseFloat(val10))) row[9] = parseFloat(val10).toFixed(1);
+                });
+
+                if (loadData.length > 2) {
+                    loadData.splice(2, 1);
+                }
+            }
+            displayTable(outputLoad, '1. 부하조건', loadDataRows, loadDataHeaders);
+
+            // 2. 구동조건 데이터 처리 (첫 번째 파일 기준)
+            let driveData = [
+                [getCellValue(firstWorksheet, 'C31'), getCellValue(firstWorksheet, 'G31')],
+                [getCellValue(firstWorksheet, 'K31'), getCellValue(firstWorksheet, 'O31')],
+                [getCellValue(firstWorksheet, 'S31'), getCellValue(firstWorksheet, 'W31')]
+            ];
+            driveData = driveData.map(row => {
+                const label = row[0];
+                let value = row[1];
+                if (value && !isNaN(parseFloat(value))) value = parseFloat(value).toFixed(1);
+                return [label, value];
+            });
+            displayTable(outputDrive, '2. 구동조건', driveData);
+
+            // 3. 모터선정 데이터 처리
+            if (currentWorksheets.length <= 1) {
+                const motor = getCellValue(firstWorksheet, 'L35');
+                const driver = getCellValue(firstWorksheet, 'P51');
+                let taktTime = getCellValue(firstWorksheet, 'U92');
+                let efficiency = getCellValue(firstWorksheet, 'AK72');
+                let inertiaRatio = getCellValue(firstWorksheet, 'V44');
+                const precision = parseInt(taktPrecisionSelect.value, 10);
+
+                if (taktTime && !isNaN(parseFloat(taktTime))) {
+                    taktTime = `${parseFloat(taktTime).toFixed(precision)} (sec)`;
+                }
+                if (efficiency && !isNaN(parseFloat(efficiency))) {
+                    efficiency = `${(parseFloat(efficiency) * 100).toFixed(1)}%`;
+                }
+                if (inertiaRatio && !isNaN(parseFloat(inertiaRatio))) {
+                    inertiaRatio = `${parseFloat(inertiaRatio).toFixed(1)} (배)`;
+                }
+
+                const resultsData = [
+                    ['모터선정', motor],
+                    ['드라이버', driver],
+                    ['이너셔비', inertiaRatio],
+                    ['택타임', taktTime],
+                    ['실효율', efficiency]
+                ];
+
+                if (momentLoadCheck.checked) {
+                    let momentLoadValue = getCellValue(firstWorksheet, 'AF132');
+                    if (momentLoadValue && !isNaN(parseFloat(momentLoadValue))) momentLoadValue = parseFloat(momentLoadValue).toFixed(1);
+
+                    let allowableMoment = getCellValue(firstWorksheet, 'AF122');
+                    if (allowableMoment && !isNaN(parseFloat(allowableMoment))) allowableMoment = parseFloat(allowableMoment).toFixed(1);
+
+                    let percentage = getCellValue(firstWorksheet, 'AI132');
+                    if (percentage && !isNaN(parseFloat(percentage))) percentage = (parseFloat(percentage) * 100).toFixed(1);
+
+                    const line1 = `${momentLoadValue} Nm`;
+                    const line2 = `${motor}의 허용 모멘트하중 ${allowableMoment}Nm 의 ${percentage}%`;
+                    resultsData.push(['모멘트하중', `${line1}<br>${line2}`]);
+                }
+                displayTable(outputResults, '3. 모터선정', resultsData);
+            } else {
+                const resultsHeaders = ['항목', ...fileNames];
+                const resultsDataRows = [
+                    ['모터선정'],
+                    ['드라이버'],
+                    ['이너셔비'],
+                    ['택타임'],
+                    ['실효율']
+                ];
+                if (momentLoadCheck.checked) {
+                    resultsDataRows.push(['모멘트하중']);
+                }
+
+                currentWorksheets.forEach((worksheet, index) => {
+                    const motor = getCellValue(worksheet, 'L35');
+                    const driver = getCellValue(worksheet, 'P51');
+                    let taktTime = getCellValue(worksheet, 'U92');
+                    let efficiency = getCellValue(worksheet, 'AK72');
+                    let inertiaRatio = getCellValue(worksheet, 'V44');
+                    const precision = parseInt(taktPrecisionSelect.value, 10);
+
+                    if (taktTime && !isNaN(parseFloat(taktTime))) taktTime = `${parseFloat(taktTime).toFixed(precision)} (sec)`;
+                    if (efficiency && !isNaN(parseFloat(efficiency))) efficiency = `${(parseFloat(efficiency) * 100).toFixed(1)}%`;
+                    if (inertiaRatio && !isNaN(parseFloat(inertiaRatio))) inertiaRatio = `${parseFloat(inertiaRatio).toFixed(1)} (배)`;
+
+                    resultsDataRows[0][index + 1] = motor;
+                    resultsDataRows[1][index + 1] = driver;
+                    resultsDataRows[2][index + 1] = inertiaRatio;
+                    resultsDataRows[3][index + 1] = taktTime;
+                    resultsDataRows[4][index + 1] = efficiency;
+
+                    if (momentLoadCheck.checked) {
+                        let momentLoadValue = getCellValue(worksheet, 'AF132');
+                        if (momentLoadValue && !isNaN(parseFloat(momentLoadValue))) momentLoadValue = parseFloat(momentLoadValue).toFixed(1);
+                        let allowableMoment = getCellValue(worksheet, 'AF122');
+                        if (allowableMoment && !isNaN(parseFloat(allowableMoment))) allowableMoment = parseFloat(allowableMoment).toFixed(1);
+                        let percentage = getCellValue(worksheet, 'AI132');
+                        if (percentage && !isNaN(parseFloat(percentage))) percentage = (parseFloat(percentage) * 100).toFixed(1);
+                        
+                        const line1 = `${momentLoadValue} Nm`;
+                        const line2 = `${motor}의 허용 모멘트하중 ${allowableMoment}Nm 의 ${percentage}%`;
+                        resultsDataRows[5][index + 1] = `${line1}<br>${line2}`;
+                    }
+                });
+                displayTable(outputResults, '3. 모터선정', resultsDataRows, resultsHeaders);
+            }
+            updateTableWidths();
+        }
+
+        function getCellValue(worksheet, address) {
+            const cell = worksheet[address];
+            return (cell && cell.v != null) ? cell.v : '';
+        }
+
+        function extractDataFromRange(worksheet, rangeStr) {
+            const range = XLSX.utils.decode_range(rangeStr);
+            const data = [];
+            for (let R = range.s.r; R <= range.e.r; ++R) {
+                const row = [];
+                for (let C = range.s.c; C <= range.e.c; ++C) {
+                    const cellAddress = { c: C, r: R };
+                    const cellRef = XLSX.utils.encode_cell(cellAddress);
+                    row.push(getCellValue(worksheet, cellRef));
+                }
+                data.push(row);
+            }
+            return data;
+        }
+
+        function displayTable(container, title, data, headers = null) {
+            container.innerHTML = `<h2>${title}</h2>`;
+            if (data.length === 0 && (!headers || headers.length === 0)) {
+                container.innerHTML += '<p>데이터가 없습니다.</p>';
+                return;
+            }
+
+            const table = document.createElement('table');
+            
+            if (headers && headers.length > 0) {
+                const thead = document.createElement('thead');
+                const headerRow = document.createElement('tr');
+                headers.forEach(headerText => {
+                    const th = document.createElement('th');
+                    th.innerHTML = headerText;
+                    headerRow.appendChild(th);
+                });
+                thead.appendChild(headerRow);
+                table.appendChild(thead);
+            }
+
+            const tbody = document.createElement('tbody');
+            data.forEach(rowData => {
+                const row = document.createElement('tr');
+                rowData.forEach(cellData => {
+                    const cell = document.createElement('td');
+                    cell.innerHTML = cellData;
+                    row.appendChild(cell);
+                });
+                tbody.appendChild(row);
+            });
+
+            table.appendChild(tbody);
+            container.appendChild(table);
+        }
+
+        document.addEventListener('keydown', (event) => {
+            // Check for Ctrl+A (or Cmd+A on Mac)
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+                // Check if the results are visible
+                if (resultsWrapper.style.display === 'block') {
+                    event.preventDefault(); // Prevent the default browser select-all
+
+                    const selection = window.getSelection();
+                    const range = document.createRange();
+                    range.selectNodeContents(resultsWrapper);
+                    selection.removeAllRanges();
+                    selection.addRange(range);
+                }
+            }
+        });
+
+    </script>
+</body>
+</html>
